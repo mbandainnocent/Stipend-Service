@@ -348,7 +348,7 @@ The dev profile also exposes GET routes for current-month stipend results. Both 
 
 ```sh
 curl 'http://localhost:8080/api/dev/stipends/stipends'
-curl 'http://localhost:8080/api/dev/stipends/api/v1/studentId?studentId=20000000-0000-0000-0000-000000000001'
+curl 'http://localhost:8080/api/dev/stipends/students/20000000-0000-0000-0000-000000000001'
 ```
 
 The first returns the current month's stipend rows; the second returns that student's current-month row or `404` when no row exists. These development routes delegate calculation-and-read orchestration to `DevelopmentStipendService`; production finance GET routes are documented under US-8.

@@ -40,8 +40,8 @@ public class DevelopmentStipendCalculationController {
         return ResponseEntity.ok(developmentStipendService.calculateAndGetCurrentMonthStipends());
     }
 
-    @GetMapping("/api/v1/studentId")
-    public ResponseEntity<MonthlyStipendResponseDTO> getStipendByStudentId(@RequestParam UUID studentId) {
+    @GetMapping("/students/{studentId}")
+    public ResponseEntity<MonthlyStipendResponseDTO> getStipendByStudentId(@PathVariable UUID studentId) {
         return ResponseEntity.of(developmentStipendService.calculateAndGetCurrentMonthStipend(studentId));
     }
 }
