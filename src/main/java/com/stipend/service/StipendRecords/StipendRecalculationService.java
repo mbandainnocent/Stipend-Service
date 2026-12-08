@@ -5,6 +5,7 @@ import com.stipend.service.DTO.StipendRunReportDTO;
 import com.stipend.service.Enum.StipendStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -34,6 +35,8 @@ public class StipendRecalculationService {
     private final MonthlyStipendService monthlyStipendService;
     private final Clock clock;
 
+    // Two constructors: Spring must be told which one to use, or it looks for a no-arg one.
+    @Autowired
     public StipendRecalculationService(
             MonthlyStipendService monthlyStipendService,
             @Value("${app.registration.business-time-zone:Africa/Kigali}") String businessTimeZone
