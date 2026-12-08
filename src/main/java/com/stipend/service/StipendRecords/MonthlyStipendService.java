@@ -92,12 +92,30 @@ public class MonthlyStipendService {
      */
     @Transactional
     public StipendRunResult calculate(YearMonth period, UUID runId) {
+        return run(period, runId, null);
+    }
+
+    /**
+     * Calculates one cohort's stipends for the month and replaces only that cohort's part
+     * of the run report. Used to keep stipends current as attendance arrives.
+     */
+    @Transactional
+    public StipendRunResult calculateCohort(YearMonth period, UUID cohortId) {
+        Objects.requireNonNull(cohortId, "cohortId must not be null");
+        return run(period, null, cohortId);
+    }
+
+    /** @param onlyCohort null for every cohort */
+    private StipendRunResult run(YearMonth period, UUID runId, UUID onlyCohort) {
         Objects.requireNonNull(period, "period must not be null");
         Run run = new Run(period, runId);
 
         Map<UUID, List<Student>> byCohort = new TreeMap<>();
         for (Student student : studentRegistrationRepository.findStipendCandidates(
                 period.atDay(1), StudentStatus.ACTIVE, StudentStatus.DROPPED_OUT)) {
+            if (onlyCohort != null && !onlyCohort.equals(student.getCohortId())) {
+                continue;
+            }
             if (overlapsPeriod(student, period)) {
                 byCohort.computeIfAbsent(student.getCohortId(), k -> new ArrayList<>()).add(student);
             }
@@ -119,11 +137,16 @@ public class MonthlyStipendService {
             }
         }
 
-        runIssueRepository.deleteByPeriod(period.getYear(), period.getMonthValue());
+        if (onlyCohort == null) {
+            runIssueRepository.deleteByPeriod(period.getYear(), period.getMonthValue());
+        } else {
+            runIssueRepository.deleteByPeriodAndCohort(period.getYear(), period.getMonthValue(), onlyCohort);
+        }
         runIssueRepository.saveAll(run.issues);
         StipendRunResult result = new StipendRunResult(stipends, List.copyOf(run.issues));
-        log.info("Stipends for {}: {} calculated, {} unmarked day(s), {} cohort(s) and {} student(s) skipped",
-                period, stipends.size(), result.count(StipendRunIssueType.UNMARKED_DAY),
+        log.info("Stipends for {}{}: {} calculated, {} unmarked day(s), {} cohort(s) and {} student(s) skipped",
+                period, onlyCohort == null ? "" : " (cohort " + onlyCohort + ")",
+                stipends.size(), result.count(StipendRunIssueType.UNMARKED_DAY),
                 result.count(StipendRunIssueType.COHORT_SKIPPED), result.count(StipendRunIssueType.STUDENT_SKIPPED));
         return result;
     }

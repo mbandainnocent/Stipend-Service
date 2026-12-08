@@ -61,6 +61,7 @@ public class SecurityConfig {
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_URLS).permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/stipend-runs/*/*/calculate").hasAnyRole(roles)
                         .requestMatchers(HttpMethod.GET, "/api/v1/**").hasAnyRole(roles)
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/stipends/*/approve").hasAnyRole(roles)
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/stipends/*/mark-paid").hasAnyRole(roles)

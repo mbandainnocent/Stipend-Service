@@ -1,5 +1,11 @@
 package com.stipend.service.service;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import java.time.Clock;
+import java.time.YearMonth;
+import java.time.ZoneId;
+
 import com.stipend.service.DTO.ApproveStipendRequestDTO;
 import com.stipend.service.DTO.BulkApproveStipendsRequestDTO;
 import com.stipend.service.DTO.BulkMarkPaidStipendsRequestDTO;
@@ -31,13 +37,32 @@ public class FinanceStipendWorkflowService {
 
     private final MonthlyStipendRepository monthlyStipendRepository;
     private final FinanceStipendReadService financeStipendReadService;
+    private final Clock clock;
 
+    @Autowired
     public FinanceStipendWorkflowService(
+            MonthlyStipendRepository monthlyStipendRepository,
+            FinanceStipendReadService financeStipendReadService,
+            @Value("${app.registration.business-time-zone:Africa/Kigali}") String businessTimeZone
+    ) {
+        this(monthlyStipendRepository, financeStipendReadService, Clock.system(ZoneId.of(businessTimeZone)));
+    }
+
+    FinanceStipendWorkflowService(
             MonthlyStipendRepository monthlyStipendRepository,
             FinanceStipendReadService financeStipendReadService
     ) {
+        this(monthlyStipendRepository, financeStipendReadService, Clock.system(ZoneId.of("Africa/Kigali")));
+    }
+
+    FinanceStipendWorkflowService(
+            MonthlyStipendRepository monthlyStipendRepository,
+            FinanceStipendReadService financeStipendReadService,
+            Clock clock
+    ) {
         this.monthlyStipendRepository = monthlyStipendRepository;
         this.financeStipendReadService = financeStipendReadService;
+        this.clock = clock;
     }
 
     @Transactional
@@ -51,6 +76,7 @@ public class FinanceStipendWorkflowService {
 
         MonthlyStipend stipend = getForUpdate(stipendId);
         requireStatus(stipend, StipendStatus.CALCULATED, StipendStatus.APPROVED);
+        requireMonthEnded(stipend.getStipendYear(), stipend.getStipendMonth());
         applyApproval(stipend, approver, comment, Instant.now());
         monthlyStipendRepository.save(stipend);
         return financeStipendReadService.getStipend(stipendId);
@@ -89,6 +115,7 @@ public class FinanceStipendWorkflowService {
     ) {
         requireFinanceUser(approver);
         String comment = validateComment(request == null ? null : request.comment());
+        requireMonthEnded(year, month);
 
         List<MonthlyStipend> stipends = monthlyStipendRepository.findCohortPeriodByStatusForUpdate(
                 cohortId, year, month, StipendStatus.CALCULATED);
@@ -216,6 +243,21 @@ public class FinanceStipendWorkflowService {
                     "Cannot transition stipend from " + stipend.getStatus() + " to " + target
                             + "; expected " + required
             );
+        }
+    }
+
+    /**
+     * Stipends of the current month are recalculated live as attendance arrives, so they are
+     * not final until the month is over and cannot be approved before then.
+     */
+    private void requireMonthEnded(int year, int month) {
+        if (month < 1 || month > 12) {
+            return; // not a real period (unset); nothing to check
+        }
+        YearMonth period = YearMonth.of(year, month);
+        if (!period.isBefore(YearMonth.now(clock))) {
+            throw new InvalidStipendTransitionException("Stipends for " + period
+                    + " cannot be approved until the month is over; they still change as attendance is recorded.");
         }
     }
 

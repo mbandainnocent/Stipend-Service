@@ -38,6 +38,9 @@ class AttendanceEventServiceImplTest {
     @Mock
     private com.stipend.service.Repository.StudentRegistrationRepository studentRepository;
 
+    @Mock
+    private org.springframework.context.ApplicationEventPublisher eventPublisher;
+
     private AttendanceEventServiceImpl attendanceEventService;
 
     @BeforeEach
@@ -45,7 +48,8 @@ class AttendanceEventServiceImplTest {
         attendanceEventService = new AttendanceEventServiceImpl(
                 attendanceRecordRepository,
                 processedEventService,
-                studentRepository
+                studentRepository,
+                eventPublisher
         );
     }
 
@@ -77,6 +81,8 @@ class AttendanceEventServiceImplTest {
                 event.eventId(),
                 "ATTENDANCE_RECORDED"
         );
+        verify(eventPublisher).publishEvent(new com.stipend.service.StipendRecords.AttendanceChangedEvent(
+                event.cohortId(), event.attendanceDate()));
     }
 
     @Test
@@ -130,6 +136,7 @@ class AttendanceEventServiceImplTest {
         attendanceEventService.processAttendanceEvent(incomingEvent);
 
         verify(attendanceRecordRepository, never()).saveAndFlush(any(AttendanceRecord.class));
+        verify(eventPublisher, never()).publishEvent(any());
         assertEquals(incomingEvent.attendanceId(), existingRecord.getAttendanceId());
         assertEquals(existingStudentId, existingRecord.getStudentId());
         assertEquals(existingProgramId, existingRecord.getProgramId());
