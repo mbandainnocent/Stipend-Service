@@ -15,5 +15,11 @@ public interface StipendRunIssueRepository extends JpaRepository<StipendRunIssue
     @Query("delete from StipendRunIssue issue where issue.periodYear = :year and issue.periodMonth = :month")
     int deleteByPeriod(@Param("year") int year, @Param("month") int month);
 
+    @Modifying
+    @Query("delete from StipendRunIssue issue where issue.periodYear = :year and issue.periodMonth = :month "
+            + "and issue.cohortId = :cohortId")
+    int deleteByPeriodAndCohort(@Param("year") int year, @Param("month") int month,
+                                @Param("cohortId") UUID cohortId);
+
     List<StipendRunIssue> findByPeriodYearAndPeriodMonthOrderByTypeAscIssueDateAscStudentNameAsc(int year, int month);
 }

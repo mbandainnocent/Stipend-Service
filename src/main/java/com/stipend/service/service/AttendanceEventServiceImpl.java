@@ -1,5 +1,8 @@
 package com.stipend.service.service;
 
+import com.stipend.service.StipendRecords.AttendanceChangedEvent;
+import org.springframework.context.ApplicationEventPublisher;
+
 import com.stipend.service.Event.AttendanceEvent;
 import com.stipend.service.Model.AttendanceRecord;
 import com.stipend.service.Repository.AttendanceRecordRepository;
@@ -22,14 +25,17 @@ public class AttendanceEventServiceImpl implements AttendanceEventService {
     private final AttendanceRecordRepository attendanceRecordRepository;
     private final ProcessedEventService processedEventService;
     private final StudentRegistrationRepository studentRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     public AttendanceEventServiceImpl(
             AttendanceRecordRepository attendanceRecordRepository,
             ProcessedEventService processedEventService,
-            StudentRegistrationRepository studentRepository) {
+            StudentRegistrationRepository studentRepository,
+            ApplicationEventPublisher eventPublisher) {
         this.attendanceRecordRepository = attendanceRecordRepository;
         this.processedEventService = processedEventService;
         this.studentRepository = studentRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     @Override
@@ -110,5 +116,7 @@ public class AttendanceEventServiceImpl implements AttendanceEventService {
 
         attendanceRecordRepository.saveAndFlush(record);
         processedEventService.markProcessed(event.eventId(), EVENT_TYPE);
+        // Recalculates the cohort's stipend for that month once this transaction commits.
+        eventPublisher.publishEvent(new AttendanceChangedEvent(record.getCohortId(), record.getDate()));
     }
 }

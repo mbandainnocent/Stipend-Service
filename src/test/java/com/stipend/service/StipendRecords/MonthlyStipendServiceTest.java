@@ -309,6 +309,22 @@ class MonthlyStipendServiceTest {
     }
 
     @Test
+    void cohortCalculationOnlyTouchesThatCohortAndItsPartOfTheReport() {
+        Student mine = student(groupA);
+        attend(mine, GROUP_A_DAYS, AttendanceStatus.PRESENT);
+        Student other = student(groupB);
+        UUID otherCohort = UUID.randomUUID();
+        other.setCohortId(otherCohort);
+        attend(other, GROUP_B_DAYS, AttendanceStatus.PRESENT);
+
+        MonthlyStipendService.StipendRunResult result = service.calculateCohort(PERIOD, cohortId);
+
+        assertThat(result.stipends()).extracting(MonthlyStipend::getStudentId).containsExactly(mine.getStudentId());
+        verify(issueRepository).deleteByPeriodAndCohort(2026, 5, cohortId);
+        verify(issueRepository, never()).deleteByPeriod(anyInt(), anyInt());
+    }
+
+    @Test
     void cohortWithoutBaseAmountOrCurrencyIsSkippedAndReported() {
         Student noAmount = student(groupA);
         noAmount.setStipendBaseAmount(null);
