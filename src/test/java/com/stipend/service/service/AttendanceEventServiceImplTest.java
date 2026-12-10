@@ -136,7 +136,9 @@ class AttendanceEventServiceImplTest {
         attendanceEventService.processAttendanceEvent(incomingEvent);
 
         verify(attendanceRecordRepository, never()).saveAndFlush(any(AttendanceRecord.class));
-        verify(eventPublisher, never()).publishEvent(any());
+        // The stored record is kept, but its month is still recalculated (resync repair).
+        verify(eventPublisher).publishEvent(new com.stipend.service.StipendRecords.AttendanceChangedEvent(
+                existingCohortId, LocalDate.of(2026, 10, 10)));
         assertEquals(incomingEvent.attendanceId(), existingRecord.getAttendanceId());
         assertEquals(existingStudentId, existingRecord.getStudentId());
         assertEquals(existingProgramId, existingRecord.getProgramId());

@@ -38,6 +38,9 @@ class StudentRegistrationServiceTest {
     @Mock
     private com.stipend.service.Repository.AttendanceRecordRepository attendanceRecordRepository;
 
+    @Mock
+    private org.springframework.context.ApplicationEventPublisher eventPublisher;
+
     private StudentRegistrationService studentRegistrationService;
 
     @BeforeEach
@@ -46,6 +49,7 @@ class StudentRegistrationServiceTest {
                 studentRegistrationRepository,
                 stipendPolicyRepository,
                 attendanceRecordRepository,
+                eventPublisher,
                 "Africa/Kigali"
         );
     }
@@ -87,6 +91,9 @@ class StudentRegistrationServiceTest {
         assertEquals(cohortId, savedPolicy.getCohortId());
         assertEquals(programId, savedPolicy.getProgramId());
         assertEquals(LocalDate.of(2026, 1, 2), savedPolicy.getEffectiveFrom());
+        // Stale "no stipend settings" warnings of the cohort get recalculated.
+        verify(eventPublisher).publishEvent(
+                new com.stipend.service.StipendRecords.StipendSettingsChangedEvent(cohortId));
         // Pay no longer depends on tiers: the default policy has none.
         assertTrue(savedPolicy.getTiers().isEmpty());
         assertTrue(savedPolicy.isEnabled());
