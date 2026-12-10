@@ -7,7 +7,9 @@ import com.stipend.service.Model.Student;
 import com.stipend.service.Repository.AttendanceRecordRepository;
 import com.stipend.service.Repository.StipendPolicyRepository;
 import com.stipend.service.Repository.StudentRegistrationRepository;
+import com.stipend.service.StipendRecords.StipendSettingsChangedEvent;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,17 +25,20 @@ public class StudentRegistrationService {
     private final StudentRegistrationRepository studentRegistrationRepository;
     private final StipendPolicyRepository stipendPolicyRepository;
     private final AttendanceRecordRepository attendanceRecordRepository;
+    private final ApplicationEventPublisher eventPublisher;
     private final ZoneId cohortDateZone;
 
     public StudentRegistrationService(
             StudentRegistrationRepository studentRegistrationRepository,
             StipendPolicyRepository stipendPolicyRepository,
             AttendanceRecordRepository attendanceRecordRepository,
+            ApplicationEventPublisher eventPublisher,
             @Value("${app.registration.business-time-zone:Africa/Kigali}")
             String businessTimeZone) {
         this.studentRegistrationRepository = studentRegistrationRepository;
         this.stipendPolicyRepository = stipendPolicyRepository;
         this.attendanceRecordRepository = attendanceRecordRepository;
+        this.eventPublisher = eventPublisher;
         this.cohortDateZone = ZoneId.of(businessTimeZone);
     }
 
@@ -93,6 +98,9 @@ public class StudentRegistrationService {
             attendanceRecordRepository.assignGroupToUngroupedRecords(
                     event.studentId(), event.groupId(), event.trackId());
         }
+        // The cohort's base amount, currency or eligibility may have just been set: clear any
+        // "no stipend settings" warning left by an earlier calculation (recalculated after commit).
+        eventPublisher.publishEvent(new StipendSettingsChangedEvent(event.cohortId()));
     }
 
     private void ensureDefaultPolicy(StudentRegisteredEvent event, LocalDate effectiveFrom) {

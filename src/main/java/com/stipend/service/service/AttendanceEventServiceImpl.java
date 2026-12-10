@@ -92,6 +92,11 @@ public class AttendanceEventServiceImpl implements AttendanceEventService {
                     record.getEventVersion()
             );
             processedEventService.markProcessed(event.eventId(), EVENT_TYPE);
+            if (record.getCohortId() != null && record.getDate() != null) {
+                // A re-sent record (admin attendance resync) still refreshes the month's stipends,
+                // in case an earlier recalculation never ran. Coalesced per cohort and month.
+                eventPublisher.publishEvent(new AttendanceChangedEvent(record.getCohortId(), record.getDate()));
+            }
             return;
         }
 
