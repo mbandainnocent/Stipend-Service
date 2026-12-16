@@ -23,6 +23,11 @@ public interface StipendRunIssueRepository extends JpaRepository<StipendRunIssue
     int deleteByPeriodAndCohort(@Param("year") int year, @Param("month") int month,
                                 @Param("cohortId") UUID cohortId);
 
+    /** Removes a student from every run report, e.g. when the student is deleted. */
+    @Modifying
+    @Query("delete from StipendRunIssue issue where issue.studentId = :studentId")
+    int deleteByStudentId(@Param("studentId") UUID studentId);
+
     List<StipendRunIssue> findByPeriodYearAndPeriodMonthOrderByTypeAscIssueDateAscStudentNameAsc(int year, int month);
 
     /** (year, month) of every month whose report holds an issue of one of these types for the cohort. */

@@ -39,6 +39,21 @@ public interface MonthlyStipendRepository extends JpaRepository<MonthlyStipend, 
             @Param("status") StipendStatus status
     );
 
+    /** A student's stipends in the given statuses, locked so a concurrent approval waits. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select stipend from MonthlyStipend stipend
+            where stipend.studentId = :studentId
+              and stipend.status in :statuses
+            order by stipend.id
+            """)
+    List<MonthlyStipend> findByStudentIdAndStatusInForUpdate(
+            @Param("studentId") UUID studentId,
+            @Param("statuses") java.util.Collection<StipendStatus> statuses
+    );
+
+    long countByStudentIdAndStatus(UUID studentId, StipendStatus status);
+
     Optional<MonthlyStipend> findByStudentIdAndStipendYearAndStipendMonth(
             UUID studentId,
             int stipendYear,

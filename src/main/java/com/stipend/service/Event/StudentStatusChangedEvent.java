@@ -5,7 +5,7 @@ import com.stipend.service.Enum.StudentStatus;
 import java.time.LocalDate;
 import java.util.UUID;
 
-/** effectiveDate: the last day of enrolment for DROPPED_OUT (null in older events). */
+/** effectiveDate: the last day of enrolment for DROPPED_OUT (null in older events and for DELETED). */
 public record StudentStatusChangedEvent(
         UUID eventId,
         UUID studentId,

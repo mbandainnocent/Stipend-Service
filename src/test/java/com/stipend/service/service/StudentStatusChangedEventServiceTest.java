@@ -1,9 +1,13 @@
 package com.stipend.service.service;
 
+import com.stipend.service.Enum.StipendStatus;
 import com.stipend.service.Enum.StudentStatus;
 import com.stipend.service.Event.StudentStatusChangedEvent;
 import com.stipend.service.Exception.ResourceNotFoundException;
+import com.stipend.service.Model.MonthlyStipend;
 import com.stipend.service.Model.Student;
+import com.stipend.service.Repository.MonthlyStipendRepository;
+import com.stipend.service.Repository.StipendRunIssueRepository;
 import com.stipend.service.Repository.StudentRegistrationRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,6 +15,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.List;
 import java.util.Optional;
 import java.math.BigDecimal;
 import java.util.UUID;
@@ -30,6 +35,12 @@ class StudentStatusChangedEventServiceTest {
     @Mock
     private StudentRegistrationRepository studentRepository;
 
+    @Mock
+    private MonthlyStipendRepository monthlyStipendRepository;
+
+    @Mock
+    private StipendRunIssueRepository runIssueRepository;
+
     private StudentStatusChangedEventService eventService;
 
     @BeforeEach
@@ -37,7 +48,9 @@ class StudentStatusChangedEventServiceTest {
         eventService = new StudentStatusChangedEventService(
                 new StudentStatusChangedEventValidator(),
                 processedEventService,
-                studentRepository
+                studentRepository,
+                monthlyStipendRepository,
+                runIssueRepository
         );
     }
 
@@ -161,5 +174,56 @@ class StudentStatusChangedEventServiceTest {
         assertThrows(ResourceNotFoundException.class, () -> eventService.process(event));
 
         verify(processedEventService, never()).markProcessed(any(), any());
+    }
+
+    @Test
+    void process_WhenStudentDeleted_ShouldCancelUnapprovedStipendsAndLeaveRuns() {
+        UUID eventId = UUID.randomUUID();
+        UUID studentId = UUID.randomUUID();
+        Student student = Student.builder()
+                .studentId(studentId)
+                .status(StudentStatus.ACTIVE)
+                .stipendEligible(true)
+                .cohortStipendEligible(true)
+                .statusVersion(1)
+                .build();
+        MonthlyStipend calculated = MonthlyStipend.builder().studentId(studentId)
+                .status(StipendStatus.CALCULATED).build();
+        MonthlyStipend needsRecalculation = MonthlyStipend.builder().studentId(studentId)
+                .status(StipendStatus.NEEDS_RECALCULATION).build();
+        when(processedEventService.isProcessed(eventId)).thenReturn(false);
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+        when(monthlyStipendRepository.findByStudentIdAndStatusInForUpdate(
+                studentId, StudentStatusChangedEventService.CANCELLED_ON_DELETE))
+                .thenReturn(List.of(calculated, needsRecalculation));
+
+        eventService.process(new StudentStatusChangedEvent(eventId, studentId, StudentStatus.DELETED, 2));
+
+        assertEquals(StudentStatus.DELETED, student.getStatus());
+        assertFalse(student.isStipendEligible());
+        assertEquals(2, student.getStatusVersion());
+        assertEquals(StipendStatus.CANCELLED, calculated.getStatus());
+        assertEquals(StipendStatus.CANCELLED, needsRecalculation.getStatus());
+        verify(monthlyStipendRepository).saveAll(List.of(calculated, needsRecalculation));
+        verify(runIssueRepository).deleteByStudentId(studentId);
+        verify(processedEventService).markProcessed(eventId, "STUDENT_STATUS_CHANGED");
+    }
+
+    @Test
+    void process_WhenDeletionAlreadyApplied_ShouldNotTouchStipendsAgain() {
+        UUID eventId = UUID.randomUUID();
+        UUID studentId = UUID.randomUUID();
+        Student student = Student.builder()
+                .studentId(studentId)
+                .status(StudentStatus.DELETED)
+                .statusVersion(2)
+                .build();
+        when(processedEventService.isProcessed(eventId)).thenReturn(false);
+        when(studentRepository.findById(studentId)).thenReturn(Optional.of(student));
+
+        eventService.process(new StudentStatusChangedEvent(eventId, studentId, StudentStatus.DELETED, 2));
+
+        verifyNoInteractions(monthlyStipendRepository, runIssueRepository);
+        verify(processedEventService).markProcessed(eventId, "STUDENT_STATUS_CHANGED");
     }
 }
