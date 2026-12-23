@@ -37,3 +37,6 @@ node_modules
 
 # Editor settings are per developer; a worm used .vscode to auto-run code on folder open.
 .vscode/
+
+# End-to-end test output
+e2e/e2e.log

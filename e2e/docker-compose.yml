@@ -1,0 +1,82 @@
+# Throwaway stack for e2e/run.sh: both real images, their databases and Kafka.
+# Random host ports and no named volumes, so it can run beside any other stack.
+name: shecancode-e2e
+
+services:
+  attendance-db: &db
+    image: postgres:15-alpine
+    environment: { POSTGRES_DB: app, POSTGRES_USER: postgres, POSTGRES_PASSWORD: e2e }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d app"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  stipend-db:
+    <<: *db
+
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx256m
+    mem_limit: 640m
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 29092"]
+      interval: 3s
+      timeout: 10s
+      retries: 20
+
+  attendance:
+    image: ${ATTENDANCE_IMAGE:?set ATTENDANCE_IMAGE}
+    mem_limit: 512m
+    ports: ["127.0.0.1::8081"]
+    # The tests must never reach the real email service.
+    extra_hosts: ["api.brevo.com:127.0.0.1"]
+    depends_on:
+      attendance-db: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8081/actuator/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+    environment:
+      JAVA_OPTS: -Xmx256m -XX:+UseSerialGC
+      SPRING_DATASOURCE_URL: jdbc:postgresql://attendance-db:5432/app
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: e2e
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SQL_INIT_MODE: always
+      APP_JWT_SECRET: e2e-only-secret-e2e-only-secret-e2e-only-secret
+      BREVO_API_KEY: none
+      CLOUDINARY_CLOUD_NAME: none
+      CLOUDINARY_API_KEY: none
+      CLOUDINARY_API_SECRET: none
+
+  stipend:
+    image: ${STIPEND_IMAGE:?set STIPEND_IMAGE}
+    mem_limit: 512m
+    ports: ["127.0.0.1::8080"]
+    depends_on:
+      # Attendance creates the topics with 3 partitions. Started first on an empty broker,
+      # stipend would see one partition and notice the others only about 5 minutes later.
+      attendance: { condition: service_healthy }
+      stipend-db: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+    environment:
+      JAVA_OPTS: -Xmx256m -XX:+UseSerialGC
+      SPRING_DATASOURCE_URL: jdbc:postgresql://stipend-db:5432/app
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: e2e
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_PROFILES_ACTIVE: prod
+      APP_JWT_SECRET: e2e-only-secret-e2e-only-secret-e2e-only-secret

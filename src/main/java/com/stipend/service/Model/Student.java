@@ -6,7 +6,9 @@ import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
+import lombok.ToString;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -105,6 +107,16 @@ public class Student {
 
     @Column(name = "track_name")
     private String trackName;
+
+    @Schema(description = "Groups the student was in before the current one")
+    @ElementCollection
+    @CollectionTable(name = "stipend_student_group_moves", joinColumns = @JoinColumn(name = "student_id"))
+    @org.hibernate.annotations.BatchSize(size = 100)
+    @Builder.Default
+    @ToString.Exclude
+    @EqualsAndHashCode.Exclude
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private java.util.List<GroupMove> groupMoves = new java.util.ArrayList<>();
 
     @Schema(description = "First day of enrolment; days before it are not paid and not charged")
     @Column(name = "enrolled_on")

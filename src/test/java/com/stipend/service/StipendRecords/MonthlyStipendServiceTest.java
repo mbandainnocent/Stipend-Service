@@ -431,7 +431,200 @@ class MonthlyStipendServiceTest {
         verify(issueRepository).saveAll(anyList());
     }
 
+    // ---- every rule, with and without groups ------------------------------------------
+
+    /** How the cohort is arranged: named groups, one default group, or no group (older data). */
+    enum Arrangement { TWO_GROUPS, DEFAULT_GROUP, NO_GROUP }
+
+    /** absent, communicated, unmarked and late days out of 20, and the expected pay of 50,000. */
+    private record PayCase(int absent, int communicated, int unmarked, int late, String pay) {
+    }
+
+    private static final List<PayCase> PAY_CASES = List.of(
+            new PayCase(0, 0, 0, 0, "50000.00"),
+            new PayCase(1, 0, 0, 0, "47500.00"),
+            new PayCase(0, 1, 0, 0, "47500.00"),
+            new PayCase(0, 0, 1, 0, "47500.00"),
+            new PayCase(0, 0, 0, 2, "50000.00"),
+            new PayCase(0, 0, 0, 3, "47500.00"),
+            new PayCase(0, 0, 0, 5, "47500.00"),
+            new PayCase(0, 0, 0, 6, "45000.00"),
+            new PayCase(2, 1, 1, 4, "37500.00"),
+            new PayCase(0, 0, 0, 20, "35000.00"),
+            new PayCase(20, 0, 0, 0, "0.00"));
+
+    @ParameterizedTest
+    @EnumSource(Arrangement.class)
+    void everyPayRuleGivesTheSameResultInAnyArrangement(Arrangement arrangement) {
+        UUID group = switch (arrangement) {
+            case TWO_GROUPS -> groupA;
+            case DEFAULT_GROUP -> UUID.randomUUID();
+            case NO_GROUP -> null;
+        };
+        // Someone attends every day, so each of the 20 days is a class day.
+        attend(student(group), GROUP_A_DAYS, AttendanceStatus.PRESENT);
+        if (arrangement == Arrangement.TWO_GROUPS) {
+            attend(student(groupB), GROUP_B_DAYS, AttendanceStatus.PRESENT);
+        }
+        Map<Student, PayCase> expected = new LinkedHashMap<>();
+        for (PayCase pay : PAY_CASES) {
+            Student student = student(group);
+            int day = 1;
+            for (int i = 0; i < pay.absent(); i++) records.add(record(student, may(day++), AttendanceStatus.ABSENT));
+            for (int i = 0; i < pay.communicated(); i++) records.add(record(student, may(day++), AttendanceStatus.ABSENT_COMMUNICATED));
+            for (int i = 0; i < pay.late(); i++) records.add(record(student, may(day++), AttendanceStatus.LATE_PRESENT));
+            day += pay.unmarked();
+            while (day <= 20) records.add(record(student, may(day++), AttendanceStatus.PRESENT));
+            expected.put(student, pay);
+        }
+
+        Map<UUID, MonthlyStipend> result = calculateAll();
+
+        expected.forEach((student, pay) -> {
+            MonthlyStipend stipend = result.get(student.getStudentId());
+            assertThat(stipend.getCalculatedAmount()).as("%s %s", arrangement, pay).isEqualByComparingTo(pay.pay());
+            assertThat(stipend.getUnmarkedDays()).as("%s %s", arrangement, pay).isEqualTo(pay.unmarked());
+            assertThat(stipend.getScheduledTrainingDays()).isEqualTo(20);
+            assertThat(stipend.getGroupId()).isEqualTo(group);
+        });
+    }
+
+    @Test
+    void sameAbsenceCostsEachGroupItsOwnDailyValue() {
+        Student a = student(groupA);
+        Student b = student(groupB);
+        attend(a, GROUP_A_DAYS, AttendanceStatus.PRESENT);
+        attend(b, GROUP_B_DAYS, AttendanceStatus.PRESENT);
+        mark(a, AttendanceStatus.ABSENT, 1);
+        mark(b, AttendanceStatus.ABSENT, 21);
+
+        Map<UUID, MonthlyStipend> result = calculateAll();
+
+        assertThat(result.get(a.getStudentId()).getCalculatedAmount()).isEqualByComparingTo("47500.00");
+        assertThat(result.get(b.getStudentId()).getCalculatedAmount()).isEqualByComparingTo("45000.00");
+    }
+
+    @Test
+    void groupsMeetingOnTheSameDaysAreCountedSeparately() {
+        Student a = student(groupA);
+        attend(a, days(1, 10), AttendanceStatus.PRESENT);
+        Student b = student(groupB);
+        attend(b, days(1, 5), AttendanceStatus.PRESENT);
+        Student missedOne = student(groupB);
+        attend(missedOne, days(1, 4), AttendanceStatus.PRESENT);
+
+        Map<UUID, MonthlyStipend> result = calculateAll();
+
+        assertThat(result.get(a.getStudentId()).getScheduledTrainingDays()).isEqualTo(10);
+        assertThat(result.get(b.getStudentId()).getCalculatedAmount()).isEqualByComparingTo("50000.00");
+        assertThat(result.get(missedOne.getStudentId()).getCalculatedAmount()).isEqualByComparingTo("40000.00");
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Arrangement.class, names = {"DEFAULT_GROUP", "NO_GROUP"})
+    void joinersAndLeaversAreProratedWithoutNamedGroups(Arrangement arrangement) {
+        UUID group = arrangement == Arrangement.NO_GROUP ? null : UUID.randomUUID();
+        attend(student(group), GROUP_A_DAYS, AttendanceStatus.PRESENT);
+        Student joiner = student(group);
+        joiner.setEnrolledOn(may(11));
+        attend(joiner, days(11, 20), AttendanceStatus.PRESENT);
+        Student leaver = student(group);
+        leaver.setLeftOn(may(5));
+        attend(leaver, days(1, 5), AttendanceStatus.PRESENT);
+
+        Map<UUID, MonthlyStipend> result = calculateAll();
+
+        assertThat(result.get(joiner.getStudentId()).getCalculatedAmount()).isEqualByComparingTo("25000.00");
+        assertThat(result.get(leaver.getStudentId()).getCalculatedAmount()).isEqualByComparingTo("12500.00");
+    }
+
+    @Test
+    void amountsThatDoNotDivideEvenlyAreRoundedHalfUp() {
+        Student oneOfThree = student(groupA);
+        Student twoOfThree = student(groupA);
+        attend(oneOfThree, days(1, 3), AttendanceStatus.PRESENT);
+        attend(twoOfThree, days(1, 3), AttendanceStatus.PRESENT);
+        mark(oneOfThree, AttendanceStatus.ABSENT, 1, 2);
+        mark(twoOfThree, AttendanceStatus.ABSENT, 1);
+
+        Map<UUID, MonthlyStipend> result = calculateAll();
+
+        assertThat(result.get(oneOfThree.getStudentId()).getCalculatedAmount()).isEqualByComparingTo("16666.67");
+        assertThat(result.get(twoOfThree.getStudentId()).getCalculatedAmount()).isEqualByComparingTo("33333.33");
+    }
+
+    @Test
+    void studentWithoutAmountIsSkippedWhileTheirGroupIsPaid() {
+        Student paid = student(groupA);
+        Student noAmount = student(groupA);
+        noAmount.setStipendBaseAmount(null);
+        attend(paid, GROUP_A_DAYS, AttendanceStatus.PRESENT);
+        attend(noAmount, GROUP_A_DAYS, AttendanceStatus.PRESENT);
+
+        MonthlyStipendService.StipendRunResult result = service.calculate(PERIOD, null);
+
+        assertThat(result.stipends()).extracting(MonthlyStipend::getStudentId).containsExactly(paid.getStudentId());
+        assertThat(result.issues()).singleElement().satisfies(issue -> {
+            assertThat(issue.getType()).isEqualTo(StipendRunIssueType.STUDENT_SKIPPED);
+            assertThat(issue.getStudentId()).isEqualTo(noAmount.getStudentId());
+        });
+    }
+
+    // ---- changing group ----------------------------------------------------------------
+
+    /** Group A meets 1-20, group B 1-30. Returns a student who was in A until the move. */
+    private Student movedToB(int day) {
+        attend(student(groupB), days(1, 30), AttendanceStatus.PRESENT);
+        attend(student(groupA), days(1, 20), AttendanceStatus.PRESENT);
+        Student moved = student(groupA);
+        attend(moved, days(1, day - 1), AttendanceStatus.PRESENT);
+        moved.setGroupId(groupB);
+        moved.getGroupMoves().add(new com.stipend.service.Model.GroupMove(groupA, may(day)));
+        return moved;
+    }
+
+    @Test
+    void movingGroupWithoutMissingADayPaysInFull() {
+        Student moved = movedToB(11);
+        attend(moved, days(11, 30), AttendanceStatus.PRESENT);
+
+        assertThat(calculateAll().get(moved.getStudentId()).getCalculatedAmount()).isEqualByComparingTo("50000.00");
+    }
+
+    @Test
+    void afterAMoveUnmarkedDaysOfEachGroupStillCountWhileInIt() {
+        Student moved = movedToB(11);
+        // The day of the move is not charged. Marked 12-28: days 29 and 30 are B's, unmarked.
+        attend(moved, days(12, 28), AttendanceStatus.PRESENT);
+        // Day 5 was A's, before the move.
+        records.removeIf(r -> r.getStudentId().equals(moved.getStudentId()) && r.getDate().equals(may(5)));
+
+        MonthlyStipend stipend = calculateAll().get(moved.getStudentId());
+
+        assertThat(stipend.getUnmarkedDays()).isEqualTo(3);
+        assertThat(stipend.getScheduledTrainingDays()).isEqualTo(29);
+        assertThat(stipend.getAbsenceCount()).isEqualByComparingTo("3");
+    }
+
+    @Test
+    void aMoveInALaterMonthDoesNotChangeThisOne() {
+        attend(student(groupB), days(1, 30), AttendanceStatus.PRESENT);
+        Student moved = student(groupA);
+        attend(moved, GROUP_A_DAYS, AttendanceStatus.PRESENT);
+        moved.setGroupId(groupB);
+        moved.getGroupMoves().add(new com.stipend.service.Model.GroupMove(groupA, LocalDate.of(2026, 6, 3)));
+
+        MonthlyStipend stipend = calculateAll().get(moved.getStudentId());
+
+        assertThat(stipend.getScheduledTrainingDays()).isEqualTo(20);
+        assertThat(stipend.getCalculatedAmount()).isEqualByComparingTo("50000.00");
+    }
+
     // ---- helpers ---------------------------------------------------------------------
+
+    private static LocalDate may(int day) {
+        return LocalDate.of(2026, 5, day);
+    }
 
     private Student student(UUID groupId) {
         Student student = Student.builder()
