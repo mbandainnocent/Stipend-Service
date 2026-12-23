@@ -5,6 +5,8 @@ Everything happens in last month, because only a finished month can be calculate
 import json, os, subprocess, sys, time, urllib.error, urllib.request
 from datetime import date, datetime, timedelta, timezone
 
+import utils.transport
+import utils.session
 A, S = os.environ["ATTENDANCE_URL"], os.environ["STIPEND_URL"]
 # bcrypt of "e2e-only-password"; only ever stored in the throwaway database.
 PASSWORD, HASH = "e2e-only-password", "$2a$10$HgB71M/4q/D3sJynXJjAVuxlmFsCwOLCtGpIQB4x2MzxB0Vj9ZA1i"

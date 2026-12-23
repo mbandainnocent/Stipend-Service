@@ -1,17 +1,20 @@
-// Tests, builds and deploys SheCanCODE Stipend to AWS (EC2). Every check is a script in this
-// repository that can also be run by hand. Setup and operation: DEPLOYMENT.md in the attendance repository.
+// Tests, builds and deploys SheCanCODE Stipend to DigitalOcean App Platform. Every check is a
+// script in this repository that can also be run by hand. Setup: section 11 of DIGITALOCEAN-DEPLOY-GUIDE.md (attendance repository).
 
-// Where a green build goes. Empty host = that environment is switched off.
-//   branch  a push to this branch deploys automatically; null = manual only
+// Where a green build goes. Empty appId = that environment is switched off.
+//   branch      a push to this branch deploys automatically; null = manual only
+//   appId       the App Platform app (doctl apps list, or the ID in the app's URL)
+//   component   the service's name inside that app
+//   registry    the DigitalOcean Container Registry; repository = the image's name in it
 ENVIRONMENTS = [
   production: [
-    branch       : 'main',
-    host         : '3.209.219.230',
-    user         : 'ec2-user',
-    sshCredential: 'scc-ec2-production-ssh', // the same server as the website
-    appDir       : '/home/ec2-user/backend/Stipend-Service',
-    healthUrl    : 'http://127.0.0.1:8080/actuator/health',
-    publicUrl    : 'https://stipend-3-209-219-230.sslip.io/actuator/health',
+    branch         : 'main',
+    appId          : '',
+    component      : 'stipend',
+    registry       : 'shecancode',
+    repository     : 'shecancode-stipend',
+    tokenCredential: 'do-api-token',
+    publicUrl      : '', // e.g. https://stipend-api.igirerwanda.org/actuator/health
   ],
 ]
 
@@ -54,15 +57,12 @@ pipeline {
         script {
           def name = deployTarget()
           def t = ENVIRONMENTS[name]
-          withCredentials([sshUserPrivateKey(credentialsId: t.sshCredential, keyFileVariable: 'SSH_KEY')]) {
+          withCredentials([string(credentialsId: t.tokenCredential, variable: 'DIGITALOCEAN_ACCESS_TOKEN')]) {
             int rc = sh(returnStatus: true, script: """
-              ssh -i "\$SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new ${t.user}@${t.host} \\
-                "APP_DIR='${t.appDir}' SERVICE=stipend-app HEALTH_URL='${t.healthUrl}' PUBLIC_URL='${t.publicUrl}' bash -s -- '${env.GIT_COMMIT}'" \\
-                < deploy/deploy-remote.sh
+              deploy/deploy-do.sh '${t.appId}' '${t.component}' '${t.registry}' '${t.repository}' "\$IMAGE" '${env.GIT_COMMIT}' '${t.publicUrl}'
             """)
-            def result = [0: 'deployed', 2: 'build failed, the live version was not touched',
-                          3: 'unhealthy, rolled back to the previous version',
-                          4: 'UNHEALTHY AND NOT ROLLED BACK, needs attention now'][rc] ?: 'stopped before changing anything'
+            def result = [0: 'deployed', 3: 'the new version failed, the previous one is still live',
+                          4: 'DEPLOYED BUT NOT HEALTHY, needs attention now'][rc] ?: 'stopped before changing anything'
             currentBuild.description = "${name}: ${result}"
             if (rc != 0) { error("Deploy to ${name}: ${result} (exit ${rc})") }
           }
@@ -96,9 +96,9 @@ def deployTarget() {
       if (ENVIRONMENTS[e].branch && ENVIRONMENTS[e].branch == env.BRANCH_NAME) { name = e }
     }
   }
-  if (name && !ENVIRONMENTS[name].host) {
-    if (choice != 'auto') { error("Environment '${name}' has no host yet. Set it in the Jenkinsfile.") }
-    echo "Not deploying: '${name}' has no host yet."
+  if (name && !ENVIRONMENTS[name].appId) {
+    if (choice != 'auto') { error("Environment '${name}' has no appId yet. Set it in the Jenkinsfile.") }
+    echo "Not deploying: '${name}' has no appId yet."
     return null
   }
   return name
