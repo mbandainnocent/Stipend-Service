@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploys one exact commit on the server, checks its health and rolls back on failure.
 # Runs ON the server; Jenkins streams it over SSH (see DEPLOYMENT.md in the attendance repository):
-#   ssh ec2-user@HOST 'APP_DIR=... SERVICE=... bash -s -- <commit>' < deploy/deploy-remote.sh
+#   ssh deploy@HOST 'APP_DIR=... SERVICE=... bash -s -- <commit>' < deploy/deploy-remote.sh
 #
 # Exit codes:  0 deployed   2 build failed, nothing changed   3 rolled back
 #              4 rollback failed too, needs a person   1 anything else, nothing changed
