@@ -39,6 +39,30 @@ public interface MonthlyStipendRepository extends JpaRepository<MonthlyStipend, 
             @Param("status") StipendStatus status
     );
 
+    /**
+     * Waits until no other calculation of the month is running, and holds the month until this
+     * transaction ends. Rows cannot do this alone: two first calculations have no row to lock yet.
+     *
+     * @param month the year and month as one number, for example 202611
+     */
+    @Query(value = "select 1 from pg_advisory_xact_lock(7318, :month)", nativeQuery = true)
+    Integer lockMonth(@Param("month") int month);
+
+    /** Locks every stipend of a month, in id order like the approvals, so neither can overwrite or deadlock the other. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select stipend from MonthlyStipend stipend
+            where stipend.stipendYear = :year
+              and stipend.stipendMonth = :month
+              and (:cohortId is null or stipend.cohortId = :cohortId)
+            order by stipend.id
+            """)
+    List<MonthlyStipend> findPeriodForUpdate(
+            @Param("year") int year,
+            @Param("month") int month,
+            @Param("cohortId") UUID cohortId
+    );
+
     /** A student's stipends in the given statuses, locked so a concurrent approval waits. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""

@@ -12,6 +12,7 @@ import com.stipend.service.service.FinanceStipendReadService;
 import com.stipend.service.service.FinanceStipendWorkflowService;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,6 +32,14 @@ public class FinanceStipendController {
     private static final int MIN_YEAR = 2020;
     private static final int MAX_YEAR = 2100;
     private static final int MAX_PAGE_SIZE = 100;
+
+    /**
+     * Pages are read one after another and added up, so they must come from one
+     * fixed order. Without it the database may order each page differently, and a
+     * stipend is then returned twice or not at all. The id is unique, so no two
+     * rows can tie.
+     */
+    private static final Sort STABLE_ORDER = Sort.by("id");
 
     private final FinanceStipendReadService financeStipendReadService;
     private final FinanceStipendWorkflowService financeStipendWorkflowService;
@@ -62,7 +71,7 @@ public class FinanceStipendController {
                 cohortId,
                 studentId,
                 status,
-                PageRequest.of(page, size)
+                PageRequest.of(page, size, STABLE_ORDER)
         );
     }
 

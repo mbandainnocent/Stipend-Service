@@ -13,45 +13,39 @@ import com.stipend.service.Repository.StipendPolicyRepository;
 import com.stipend.service.Repository.StudentRegistrationRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Proxy;
-import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({MonthlyStipendService.class, MonthlyStipendConcurrencyIntegrationTest.RepositoryTestConfiguration.class})
+@Import(MonthlyStipendService.class)
 @Testcontainers(disabledWithoutDocker = true)
 class MonthlyStipendConcurrencyIntegrationTest {
 
@@ -84,28 +78,98 @@ class MonthlyStipendConcurrencyIntegrationTest {
     @Autowired
     private MonthlyStipendService stipendService;
 
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void concurrentCalculationsCreateOneCompleteMonthlyRecord() throws Exception {
-        UUID studentId = UUID.randomUUID();
+    void overlappingCalculationsAllSucceedAndLeaveOneRecordPerStudent() throws Exception {
         UUID cohortId = UUID.randomUUID();
         UUID programId = UUID.randomUUID();
-        Student student = studentRepository.save(Student.builder()
-                .studentId(studentId)
-                .firstName("Test")
-                .lastName("Student")
-                .programId(programId)
-                .cohortId(cohortId)
-                .cohortStartDate(LocalDate.of(2025, 1, 1))
-                .cohortEndDate(LocalDate.of(2025, 12, 31))
-                .registeredAt(Instant.parse("2025-01-01T00:00:00Z"))
-                .updatedAt(Instant.parse("2025-01-01T00:00:00Z"))
-                .stipendEligible(true)
-                .cohortStipendEligible(true)
-                .stipendBaseAmount(new BigDecimal("40000.00"))
-                .stipendCurrency("RWF")
-                .build());
+        StipendPolicy policy = savePolicy(cohortId, programId);
+        List<UUID> students = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            students.add(saveStudentWithAttendance(cohortId, programId));
+        }
 
+        // The first round inserts, the later ones update: both used to fail when they overlapped.
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+        try {
+            for (int round = 0; round < 3; round++) {
+                List<Future<Integer>> results = new ArrayList<>();
+                for (int i = 0; i < 4; i++) {
+                    results.add(executor.submit(() -> stipendService.calculateCohort(PERIOD, cohortId).stipends().size()));
+                }
+                for (Future<Integer> result : results) {
+                    assertThat(result.get(30, TimeUnit.SECONDS)).isEqualTo(30);
+                }
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+
+        List<MonthlyStipend> persisted = stipendsOf(cohortId);
+        assertThat(persisted).extracting(MonthlyStipend::getStudentId).containsExactlyInAnyOrderElementsOf(students);
+        MonthlyStipend record = persisted.get(0);
+        assertThat(record.getPolicyId()).isEqualTo(policy.getPolicyId());
+        assertThat(record.getStipendYear()).isEqualTo(PERIOD.getYear());
+        assertThat(record.getStipendMonth()).isEqualTo(PERIOD.getMonthValue());
+        // 4 class days, 1 absence + 1 absence with notice = 2 effective absences.
+        assertThat(record.getAbsenceCount()).isEqualByComparingTo("2");
+        assertThat(record.getScheduledTrainingDays()).isEqualTo(4);
+        assertThat(record.getEligibleTrainingDays()).isEqualTo(4);
+        assertThat(record.getCreditedAttendanceDays()).isEqualByComparingTo("2");
+        assertThat(record.getAttendancePercentage()).isEqualByComparingTo("50");
+        assertThat(record.getUnauthorizedAbsenceDays()).isEqualByComparingTo("2");
+        assertThat(record.getBaseAmount()).isEqualByComparingTo("40000.00");
+        assertThat(record.getDailyValue()).isEqualByComparingTo("10000");
+        assertThat(record.getPaymentPercentage()).isEqualByComparingTo("50.00");
+        assertThat(record.getCalculatedAmount()).isEqualByComparingTo("20000.00");
+        assertThat(record.getCurrency()).isEqualTo("RWF");
+        assertThat(record.getStatus()).isEqualTo(StipendStatus.CALCULATED);
+        assertThat(record.getCalculatedAt()).isNotNull();
+        assertThat(record.getUpdatedAt()).isNotNull();
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void anApprovalMadeWhileACalculationRunsIsKept() throws Exception {
+        UUID cohortId = UUID.randomUUID();
+        UUID programId = UUID.randomUUID();
+        savePolicy(cohortId, programId);
+        saveStudentWithAttendance(cohortId, programId);
+        stipendService.calculateCohort(PERIOD, cohortId);
+        UUID stipendId = stipendsOf(cohortId).get(0).getId();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> calculation = new TransactionTemplate(transactionManager).execute(status -> {
+                MonthlyStipend stipend = stipendRepository.findByIdForUpdate(stipendId).orElseThrow();
+                stipend.setStatus(StipendStatus.APPROVED);
+                stipend.setApprovedBy("finance@example.com");
+                stipendRepository.saveAndFlush(stipend);
+                Future<?> running = executor.submit(() -> stipendService.calculateCohort(PERIOD, cohortId));
+                // Still waiting for this approval to commit.
+                assertThatThrownBy(() -> running.get(2, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+                return running;
+            });
+            calculation.get(20, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+
+        MonthlyStipend kept = stipendsOf(cohortId).get(0);
+        assertThat(kept.getStatus()).isEqualTo(StipendStatus.APPROVED);
+        assertThat(kept.getApprovedBy()).isEqualTo("finance@example.com");
+    }
+
+    private List<MonthlyStipend> stipendsOf(UUID cohortId) {
+        return stipendRepository.findAll().stream()
+                .filter(stipend -> cohortId.equals(stipend.getCohortId()))
+                .toList();
+    }
+
+    private StipendPolicy savePolicy(UUID cohortId, UUID programId) {
         StipendPolicy policy = StipendPolicy.builder()
                 .programId(programId)
                 .cohortId(cohortId)
@@ -121,67 +185,30 @@ class MonthlyStipendConcurrencyIntegrationTest {
                 .updatedAt(Instant.parse("2025-01-01T00:00:00Z"))
                 .build();
         policy.getTiers().forEach(tier -> tier.setPolicy(policy));
-        policyRepository.saveAndFlush(policy);
+        return policyRepository.saveAndFlush(policy);
+    }
 
+    private UUID saveStudentWithAttendance(UUID cohortId, UUID programId) {
+        Student student = studentRepository.save(Student.builder()
+                .studentId(UUID.randomUUID())
+                .firstName("Test")
+                .lastName("Student")
+                .programId(programId)
+                .cohortId(cohortId)
+                .cohortStartDate(LocalDate.of(2025, 1, 1))
+                .cohortEndDate(LocalDate.of(2025, 12, 31))
+                .registeredAt(Instant.parse("2025-01-01T00:00:00Z"))
+                .updatedAt(Instant.parse("2025-01-01T00:00:00Z"))
+                .stipendEligible(true)
+                .cohortStipendEligible(true)
+                .stipendBaseAmount(new BigDecimal("40000.00"))
+                .stipendCurrency("RWF")
+                .build());
         saveAttendance(student, cohortId, programId, LocalDate.of(2025, 1, 2), AttendanceStatus.PRESENT);
         saveAttendance(student, cohortId, programId, LocalDate.of(2025, 1, 3), AttendanceStatus.ABSENT);
         saveAttendance(student, cohortId, programId, LocalDate.of(2025, 1, 6), AttendanceStatus.PRESENT);
         saveAttendance(student, cohortId, programId, LocalDate.of(2025, 1, 7), AttendanceStatus.ABSENT_COMMUNICATED);
-
-        RepositoryTestConfiguration.armLookupBarrier();
-
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            List<Future<List<MonthlyStipend>>> results = List.of(
-                    executor.submit(() -> stipendService.calculateMonthlyStipend(PERIOD)),
-                    executor.submit(() -> stipendService.calculateMonthlyStipend(PERIOD))
-            );
-            int successfulCalculations = 0;
-            int uniquenessConflicts = 0;
-            for (Future<List<MonthlyStipend>> result : results) {
-                try {
-                    assertThat(result.get(20, TimeUnit.SECONDS)).hasSize(1);
-                    successfulCalculations++;
-                } catch (ExecutionException exception) {
-                    assertThat(hasPostgresUniqueViolation(exception))
-                            .withFailMessage("Unexpected calculation failure: %s", exception)
-                            .isTrue();
-                    uniquenessConflicts++;
-                }
-            }
-
-            assertThat(successfulCalculations).isEqualTo(1);
-            assertThat(uniquenessConflicts).isEqualTo(1);
-
-            List<MonthlyStipend> persisted = stipendRepository
-                    .findAll().stream()
-                    .filter(record -> record.getStudentId().equals(studentId))
-                    .toList();
-            assertThat(persisted).hasSize(1);
-            MonthlyStipend record = persisted.get(0);
-            assertThat(record.getCohortId()).isEqualTo(cohortId);
-            assertThat(record.getPolicyId()).isEqualTo(policy.getPolicyId());
-            assertThat(record.getStipendYear()).isEqualTo(PERIOD.getYear());
-            assertThat(record.getStipendMonth()).isEqualTo(PERIOD.getMonthValue());
-            // 4 class days, 1 absence + 1 absence with notice = 2 effective absences.
-            assertThat(record.getAbsenceCount()).isEqualByComparingTo("2");
-            assertThat(record.getScheduledTrainingDays()).isEqualTo(4);
-            assertThat(record.getEligibleTrainingDays()).isEqualTo(4);
-            assertThat(record.getCreditedAttendanceDays()).isEqualByComparingTo("2");
-            assertThat(record.getAttendancePercentage()).isEqualByComparingTo("50");
-            assertThat(record.getUnauthorizedAbsenceDays()).isEqualByComparingTo("2");
-            assertThat(record.getBaseAmount()).isEqualByComparingTo("40000.00");
-            assertThat(record.getDailyValue()).isEqualByComparingTo("10000");
-            assertThat(record.getPaymentPercentage()).isEqualByComparingTo("50.00");
-            assertThat(record.getCalculatedAmount()).isEqualByComparingTo("20000.00");
-            assertThat(record.getCurrency()).isEqualTo("RWF");
-            assertThat(record.getStatus()).isEqualTo(StipendStatus.CALCULATED);
-            assertThat(record.getCalculatedAt()).isNotNull();
-            assertThat(record.getUpdatedAt()).isNotNull();
-        } finally {
-            RepositoryTestConfiguration.disarmLookupBarrier();
-            executor.shutdownNow();
-        }
+        return student.getStudentId();
     }
 
     private void saveAttendance(
@@ -208,62 +235,5 @@ class MonthlyStipendConcurrencyIntegrationTest {
                 .minimumAttendancePercentage(new BigDecimal(minimumAttendance))
                 .paymentPercentage(new BigDecimal(percentage))
                 .build();
-    }
-
-    private boolean hasPostgresUniqueViolation(Throwable throwable) {
-        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SQLException sqlException
-                    && "23505".equals(sqlException.getSQLState())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    @TestConfiguration
-    static class RepositoryTestConfiguration {
-        private static volatile CountDownLatch lookupBarrier;
-        private static final AtomicInteger EMPTY_LOOKUP_COUNT = new AtomicInteger();
-
-        @Bean
-        @Primary
-        MonthlyStipendRepository synchronizedMonthlyStipendRepository(
-                @Qualifier("monthlyStipendRepository") MonthlyStipendRepository delegate
-        ) {
-            return (MonthlyStipendRepository) Proxy.newProxyInstance(
-                    MonthlyStipendRepository.class.getClassLoader(),
-                    new Class<?>[]{MonthlyStipendRepository.class},
-                    (proxy, method, args) -> {
-                        try {
-                            Object result = method.invoke(delegate, args);
-                            if (method.getName().equals(
-                                    "findByStudentIdAndStipendYearAndStipendMonth"
-                            ) && result instanceof Optional<?> existing && existing.isEmpty()) {
-                                CountDownLatch barrier = lookupBarrier;
-                                if (barrier != null && EMPTY_LOOKUP_COUNT.incrementAndGet() <= 2) {
-                                    barrier.countDown();
-                                    if (!barrier.await(10, TimeUnit.SECONDS)) {
-                                        throw new IllegalStateException(
-                                                "Concurrent calculations did not reach the lookup together"
-                                        );
-                                    }
-                                }
-                            }
-                            return result;
-                        } catch (InvocationTargetException exception) {
-                            throw exception.getCause();
-                        }
-                    }
-            );
-        }
-
-        static void armLookupBarrier() {
-            EMPTY_LOOKUP_COUNT.set(0);
-            lookupBarrier = new CountDownLatch(2);
-        }
-
-        static void disarmLookupBarrier() {
-            lookupBarrier = null;
-        }
     }
 }

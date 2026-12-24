@@ -109,6 +109,12 @@ public class MonthlyStipendService {
     /** @param onlyCohort null for every cohort */
     private StipendRunResult run(YearMonth period, UUID runId, UUID onlyCohort) {
         Objects.requireNonNull(period, "period must not be null");
+        // One calculation of a month at a time. Several people signing in at once each ask for one, and
+        // two that updated the same rows in different orders deadlocked. The rows are then locked and
+        // read fresh, so an approval made meanwhile is seen and kept rather than written over.
+        monthlyStipendRepository.lockMonth(period.getYear() * 100 + period.getMonthValue());
+        monthlyStipendRepository.findPeriodForUpdate(period.getYear(), period.getMonthValue(), onlyCohort);
+
         Run run = new Run(period, runId);
 
         Map<UUID, List<Student>> byCohort = new TreeMap<>();

@@ -14,6 +14,8 @@ import com.stipend.service.Exception.ResourceNotFoundException;
 import com.stipend.service.service.FinanceStipendReadService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -64,8 +66,10 @@ class FinanceStipendControllerTest {
                 .andExpect(jsonPath("$.totalElements").value(11))
                 .andExpect(jsonPath("$.totalPages").value(3));
 
+        // Sorted on a unique column, so reading every page returns every stipend once.
         verify(readService).searchStipends(
-                eq(2026), eq(8), eq(cohortId), eq(studentId), eq(StipendStatus.CALCULATED), any()
+                eq(2026), eq(8), eq(cohortId), eq(studentId), eq(StipendStatus.CALCULATED),
+                eq(PageRequest.of(2, 5, Sort.by("id")))
         );
     }
 
