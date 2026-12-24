@@ -15,6 +15,7 @@ import com.stipend.service.Repository.StipendPolicyRepository;
 import com.stipend.service.Repository.StipendRunIssueRepository;
 import com.stipend.service.Repository.StudentRegistrationRepository;
 import com.stipend.service.attendance.AttendanceRules;
+import com.stipend.service.attendance.GroupClassDays;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -198,7 +199,8 @@ public class MonthlyStipendService {
                         student.getStudentId(), student.getCohortId(), run.periodStart, run.periodEnd));
 
         // Every day the student's group met this month, plus any day the student has a record.
-        SortedSet<LocalDate> groupDays = new TreeSet<>(groupClassDays(student, run));
+        SortedMap<LocalDate, UUID> groupOf = groupClassDays(student, run);
+        SortedSet<LocalDate> groupDays = new TreeSet<>(groupOf.keySet());
         groupDays.addAll(records.keySet());
         if (groupDays.isEmpty()) {
             return Optional.empty();
@@ -217,7 +219,7 @@ public class MonthlyStipendService {
 
         AttendanceRules.Tally tally = AttendanceRules.tally(enrolledDays, enrolledRecords);
         for (LocalDate day : tally.unmarkedDates()) {
-            run.issue(StipendRunIssueType.UNMARKED_DAY, student, day, run.trainer(student, day, this), null);
+            run.issue(StipendRunIssueType.UNMARKED_DAY, student, day, run.trainer(groupOf.get(day), student.getCohortId(), day, this), null);
         }
 
         int groupClassDays = groupDays.size();
@@ -268,21 +270,28 @@ public class MonthlyStipendService {
         return Optional.of(monthlyStipendRepository.save(stipend));
     }
 
-    /** Class days of the student's group; the whole cohort's days for students without a group (older data). */
-    private List<LocalDate> groupClassDays(Student student, Run run) {
-        return student.getGroupId() != null
-                ? attendanceRecordRepository.findDistinctAttendanceDatesByGroupIdAndDateBetween(
-                        student.getGroupId(), run.periodStart, run.periodEnd)
-                : attendanceRecordRepository.findDistinctAttendanceDatesByCohortIdAndDateBetween(
-                        student.getCohortId(), run.periodStart, run.periodEnd);
+    /**
+     * Class days of the student's group, and of any earlier group while they were in it (see
+     * {@link GroupClassDays}), with the group that met; the whole cohort's days for students without a group (older data).
+     */
+    private SortedMap<LocalDate, UUID> groupClassDays(Student student, Run run) {
+        if (student.getGroupId() != null) {
+            return GroupClassDays.of(student.getGroupId(), student.getGroupMoves(),
+                    group -> attendanceRecordRepository.findDistinctAttendanceDatesByGroupIdAndDateBetween(
+                            group, run.periodStart, run.periodEnd));
+        }
+        SortedMap<LocalDate, UUID> days = new TreeMap<>();
+        attendanceRecordRepository.findDistinctAttendanceDatesByCohortIdAndDateBetween(
+                student.getCohortId(), run.periodStart, run.periodEnd).forEach(day -> days.put(day, null));
+        return days;
     }
 
-    private Map<LocalDate, String> trainersOf(Student student, Run run) {
-        List<Object[]> rows = student.getGroupId() != null
+    private Map<LocalDate, String> trainersOf(UUID groupId, UUID cohortId, Run run) {
+        List<Object[]> rows = groupId != null
                 ? attendanceRecordRepository.findTrainersByGroupIdAndDateBetween(
-                        student.getGroupId(), run.periodStart, run.periodEnd)
+                        groupId, run.periodStart, run.periodEnd)
                 : attendanceRecordRepository.findTrainersByCohortIdAndDateBetween(
-                        student.getCohortId(), run.periodStart, run.periodEnd);
+                        cohortId, run.periodStart, run.periodEnd);
         Map<LocalDate, String> trainers = new HashMap<>();
         if (rows != null) {
             for (Object[] row : rows) trainers.put((LocalDate) row[0], (String) row[1]);
@@ -356,9 +365,9 @@ public class MonthlyStipendService {
             this.runId = runId;
         }
 
-        String trainer(Student student, LocalDate day, MonthlyStipendService service) {
-            UUID key = student.getGroupId() != null ? student.getGroupId() : student.getCohortId();
-            return trainers.computeIfAbsent(key, k -> service.trainersOf(student, this)).get(day);
+        String trainer(UUID groupId, UUID cohortId, LocalDate day, MonthlyStipendService service) {
+            UUID key = groupId != null ? groupId : cohortId;
+            return trainers.computeIfAbsent(key, k -> service.trainersOf(groupId, cohortId, this)).get(day);
         }
 
         StipendRunIssue.StipendRunIssueBuilder base(StipendRunIssueType type) {

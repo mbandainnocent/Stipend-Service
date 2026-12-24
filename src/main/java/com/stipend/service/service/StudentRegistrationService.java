@@ -7,6 +7,7 @@ import com.stipend.service.Model.Student;
 import com.stipend.service.Repository.AttendanceRecordRepository;
 import com.stipend.service.Repository.StipendPolicyRepository;
 import com.stipend.service.Repository.StudentRegistrationRepository;
+import com.stipend.service.StipendRecords.AttendanceChangedEvent;
 import com.stipend.service.StipendRecords.StipendSettingsChangedEvent;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
@@ -17,6 +18,8 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.HashSet;
+import java.util.stream.Stream;
 import java.util.List;
 
 @Service
@@ -90,6 +93,15 @@ public class StudentRegistrationService {
             student.setGroupName(event.groupName());
             student.setTrackId(event.trackId());
             student.setTrackName(event.trackName());
+        }
+        if (event.groupMoves() != null
+                && !new HashSet<>(student.getGroupMoves()).equals(new HashSet<>(event.groupMoves()))) {
+            // Which group's days count has changed: recalculate the months of the moves.
+            Stream.concat(student.getGroupMoves().stream(), event.groupMoves().stream())
+                    .map(move -> new AttendanceChangedEvent(event.cohortId(), move.getMovedOn()))
+                    .forEach(eventPublisher::publishEvent);
+            student.getGroupMoves().clear();
+            student.getGroupMoves().addAll(event.groupMoves());
         }
 
         studentRegistrationRepository.save(student);
